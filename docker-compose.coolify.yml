@@ -1,0 +1,176 @@
+# docker-compose.coolify.yml
+# ---------------------------------------------------------------------------
+# Coolify-tailored deployment of Tribe (StreetLamb/tribe) for tribe.stalo.tech
+#
+# Differences vs. the upstream docker-compose.yml:
+#   * Removed the external "traefik-public" network and ALL hardcoded Traefik
+#     labels / certresolver=le. Coolify runs its OWN Traefik proxy + Let's
+#     Encrypt. Routing + TLS are configured in the Coolify UI (see below).
+#   * Only `frontend` (root) and `backend` (/api) are meant to be exposed.
+#     db / qdrant / redis / celery stay on the internal compose network and are
+#     reached by service name (config defaults already point at db / redis /
+#     qdrant — do NOT rename these services).
+#   * `adminer` + `flower` (optional admin UIs) are omitted to conserve RAM on
+#     the shared droplet. They can be re-added later if needed.
+#   * Build contexts are kept so Coolify builds backend + frontend from source.
+#     DOMAIN must be set AND marked "available at build time" in Coolify so the
+#     frontend bakes VITE_API_URL=https://tribe.stalo.tech (it calls /api on the
+#     same origin).
+#
+# Coolify domain wiring (set in the UI after import):
+#   frontend  ->  https://tribe.stalo.tech
+#   backend   ->  https://tribe.stalo.tech/api , https://tribe.stalo.tech/docs ,
+#                 https://tribe.stalo.tech/redoc
+# ---------------------------------------------------------------------------
+
+services:
+  db:
+    image: postgres:12
+    restart: always
+    volumes:
+      - app-db-data:/var/lib/postgresql/data/pgdata
+    environment:
+      - PGDATA=/var/lib/postgresql/data/pgdata
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_DB=${POSTGRES_DB}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  qdrant:
+    image: qdrant/qdrant
+    restart: always
+    volumes:
+      - app-qdrant-data:/qdrant/storage
+    environment:
+      - QDRANT__SERVICE__API_KEY=${QDRANT__SERVICE__API_KEY}
+
+  redis:
+    image: redis:alpine
+    restart: always
+
+  backend:
+    image: ${DOCKER_IMAGE_BACKEND:-tribe-backend}:${TAG:-latest}
+    restart: always
+    build:
+      context: ./backend
+      args:
+        INSTALL_DEV: ${INSTALL_DEV:-false}
+    volumes:
+      - app-backend-model-cache:/app/cache
+      - app-upload-data:/app/upload-data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      qdrant:
+        condition: service_started
+    expose:
+      - "80"
+    environment:
+      - USER_AGENT=${USER_AGENT:-Tribe}
+      - MAX_WORKERS=${MAX_WORKERS:-1}
+      - FASTEMBED_CACHE_PATH=/app/cache
+      - DOMAIN=${DOMAIN}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS}
+      - SECRET_KEY=${SECRET_KEY}
+      - FIRST_SUPERUSER=${FIRST_SUPERUSER}
+      - FIRST_SUPERUSER_PASSWORD=${FIRST_SUPERUSER_PASSWORD}
+      - USERS_OPEN_REGISTRATION=${USERS_OPEN_REGISTRATION:-False}
+      - SMTP_HOST=${SMTP_HOST}
+      - SMTP_USER=${SMTP_USER}
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+      - EMAILS_FROM_EMAIL=${EMAILS_FROM_EMAIL}
+      - POSTGRES_SERVER=db
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - SENTRY_DSN=${SENTRY_DSN}
+      - QDRANT__SERVICE__API_KEY=${QDRANT__SERVICE__API_KEY}
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6334}
+      - DENSE_EMBEDDING_MODEL=${DENSE_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      - SPARSE_EMBEDDING_MODEL=${SPARSE_EMBEDDING_MODEL:-prithivida/Splade_PP_en_v1}
+      - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-50_000_000}
+      - RECURSION_LIMIT=${RECURSION_LIMIT:-25}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LANGCHAIN_TRACING_V2=${LANGCHAIN_TRACING_V2}
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+
+  celery:
+    image: ${DOCKER_IMAGE_BACKEND:-tribe-backend}:${TAG:-latest}
+    restart: always
+    build:
+      context: ./backend
+      args:
+        INSTALL_DEV: ${INSTALL_DEV:-false}
+    command: poetry run celery -A app.core.celery_app.celery_app worker --loglevel=info --uid=celery --gid=celery --max-memory-per-child=${MAX_MEMORY_PER_CHILD:-512000}
+    volumes:
+      - app-backend-model-cache:/app/cache
+      - app-upload-data:/app/upload-data
+    depends_on:
+      redis:
+        condition: service_started
+      backend:
+        condition: service_started
+    environment:
+      - PROJECT_NAME=${PROJECT_NAME:-Tribe}
+      - USER_AGENT=${USER_AGENT:-Tribe}
+      - MAX_WORKERS=${MAX_WORKERS:-1}
+      - FASTEMBED_CACHE_PATH=/app/cache
+      - DOMAIN=${DOMAIN}
+      - ENVIRONMENT=${ENVIRONMENT:-production}
+      - BACKEND_CORS_ORIGINS=${BACKEND_CORS_ORIGINS}
+      - SECRET_KEY=${SECRET_KEY}
+      - FIRST_SUPERUSER=${FIRST_SUPERUSER}
+      - FIRST_SUPERUSER_PASSWORD=${FIRST_SUPERUSER_PASSWORD}
+      - USERS_OPEN_REGISTRATION=${USERS_OPEN_REGISTRATION:-False}
+      - SMTP_HOST=${SMTP_HOST}
+      - SMTP_USER=${SMTP_USER}
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+      - EMAILS_FROM_EMAIL=${EMAILS_FROM_EMAIL}
+      - POSTGRES_SERVER=db
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB}
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - SENTRY_DSN=${SENTRY_DSN}
+      - QDRANT__SERVICE__API_KEY=${QDRANT__SERVICE__API_KEY}
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6334}
+      - DENSE_EMBEDDING_MODEL=${DENSE_EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      - SPARSE_EMBEDDING_MODEL=${SPARSE_EMBEDDING_MODEL:-prithivida/Splade_PP_en_v1}
+      - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-50_000_000}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - LANGCHAIN_TRACING_V2=${LANGCHAIN_TRACING_V2}
+      - LANGCHAIN_API_KEY=${LANGCHAIN_API_KEY}
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+
+  frontend:
+    image: ${DOCKER_IMAGE_FRONTEND:-tribe-frontend}:${TAG:-latest}
+    restart: always
+    build:
+      context: ./frontend
+      args:
+        - VITE_API_URL=https://${DOMAIN}
+        - NODE_ENV=production
+    expose:
+      - "8080"
+    depends_on:
+      backend:
+        condition: service_started
+
+volumes:
+  app-db-data:
+  app-qdrant-data:
+  app-backend-model-cache:
+  app-upload-data:
